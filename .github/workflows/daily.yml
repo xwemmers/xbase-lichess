@@ -7,8 +7,8 @@
 # als de vorige update minstens MIN_HOURS oud is, zodat Lichess niet elk uur alle lopende rondes krijgt.
 #
 # Optioneel in deze repository (Settings > Secrets and variables > Actions):
-#   secret LICHESS_TOKEN   persoonlijk token van Lichess zonder rechten
 #   variable MIN_HOURS     minimale tijd tussen twee updates bij een geplande run (standaard 4)
+#   (geen LICHESS_TOKEN: met een token haalde de taak op 2026-12-11 niets op, zonder foutmelding)
 
 name: Daily
 
@@ -68,8 +68,6 @@ jobs:
 
       - name: Partijen ophalen bij Lichess
         if: steps.due.outputs.due == 'true'
-        env:
-          LICHESS_TOKEN: ${{ secrets.LICHESS_TOKEN }}
         run: ./tool/LichessDaily --previous previous --out out
 
       - name: Publiceren

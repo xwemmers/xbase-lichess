@@ -1,0 +1,113 @@
+# Bron van .github/workflows/daily.yml in de openbare repository xwemmers/xbase-lichess (bijgehouden in de repository
+# XBase, tools/LichessDaily/public; na een wijziging met de hand daarheen kopiëren).
+#
+# Partijen uit de uitzendingen van Lichess (lopende maand) als release-bestanden in de release "daily" van deze repository.
+# Het programma komt uit de release "tool" (gebouwd in de privé-repository XBase). Openbare repository = gratis minuten,
+# dus elk uur gepland: GitHub start geplande runs soms uren te laat of helemaal niet. Een geplande run doet alleen iets
+# als de vorige update minstens MIN_HOURS oud is, zodat Lichess niet elk uur alle lopende rondes krijgt.
+#
+# Optioneel in deze repository (Settings > Secrets and variables > Actions):
+#   secret LICHESS_TOKEN   persoonlijk token van Lichess zonder rechten
+#   variable MIN_HOURS     minimale tijd tussen twee updates bij een geplande run (standaard 4)
+
+name: Daily
+
+on:
+  schedule:
+    - cron: '37 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  TAG: daily
+  TOOL_TAG: tool
+  MIN_HOURS: ${{ vars.MIN_HOURS || '4' }}
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Nodig?
+        id: due
+        run: |
+          due=true
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            updated=$(gh release view "$TAG" --json assets -q '.assets[] | select(.name=="manifest.json") | .updatedAt' 2>/dev/null || true)
+            if [ -n "$updated" ]; then
+              age=$(( $(date +%s) - $(date -d "$updated" +%s) ))
+              echo "Vorige update: $updated ($(( age / 60 )) min geleden)"
+              if [ "$age" -lt $(( MIN_HOURS * 3600 )) ]; then due=false; fi
+            fi
+          fi
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+          echo "Update nodig: $due"
+
+      - uses: actions/checkout@v7
+        if: steps.due.outputs.due == 'true'
+
+      - name: Programma en bestanden van de vorige keer ophalen
+        if: steps.due.outputs.due == 'true'
+        run: |
+          gh release download "$TOOL_TAG" -p 'LichessDaily-linux-x64.zip' -D .
+          unzip -q LichessDaily-linux-x64.zip -d tool
+          chmod +x tool/LichessDaily
+          mkdir -p previous out
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release download "$TAG" -D previous
+          fi
+          ls -l previous
+
+      - name: Partijen ophalen bij Lichess
+        if: steps.due.outputs.due == 'true'
+        env:
+          LICHESS_TOKEN: ${{ secrets.LICHESS_TOKEN }}
+        run: ./tool/LichessDaily --previous previous --out out
+
+      - name: Publiceren
+        if: steps.due.outputs.due == 'true'
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --title "Lichess broadcasts (daily)" --notes-file release-notes.md
+          fi
+          # Eerst de partijen, manifest.json als laatste: wie tussendoor kijkt, ziet hooguit een oud manifest (de app controleert sha256).
+          # Alleen wat nieuw of anders is: een dagbestand verandert nooit meer, een maandbestand zonder nieuwe partijen ook niet.
+          for f in out/*.pgn.gz; do
+            [ -e "$f" ] || continue
+            name=$(basename "$f")
+            if [ -e "previous/$name" ] && cmp -s "$f" "previous/$name"; then
+              continue
+            fi
+            gh release upload "$TAG" "$f" --clobber
+          done
+          gh release upload "$TAG" out/state.json --clobber
+          gh release upload "$TAG" out/manifest.json --clobber
+          # Maanden die Lichess nu zelf heeft, weghalen.
+          for asset in $(gh release view "$TAG" --json assets -q '.assets[].name'); do
+            if [ ! -e "out/$asset" ]; then
+              gh release delete-asset "$TAG" "$asset" -y
+            fi
+          done
+          cat out/manifest.json
+
+      - name: Actief houden
+        # GitHub zet geplande workflows in een openbare repository uit na 60 dagen zonder commits.
+        if: steps.due.outputs.due == 'true'
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $(( 40 * 86400 )) ]; then
+            date -u +%Y-%m-%d > .keepalive
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .keepalive
+            git commit -m "Keepalive"
+            git push
+          fi
